@@ -1,0 +1,246 @@
+#include 
+<OneWire.h>
+
+#include 
+<DallasTemperature.h>
+
+#include 
+<PID_v1.h>
+
+
+
+/* ===== PINOS (ESP8266) ===== */
+
+#define 
+ONE_WIRE_PIN 2     // D4 (GPIO2)
+
+#define 
+IN1 5              // D1 -> HIGH
+
+#define 
+IN2 14             // D5 -> PWM invertido
+
+#define 
+IN3 13             // D7 -> HIGH
+
+#define 
+IN4 12             // D6 -> PWM invertido
+
+#define 
+PELTIER_PWM 4      // D2 (GPIO4)
+
+
+
+/* ===== SENSORES ===== */
+
+OneWire oneWire(ONE_WIRE_PIN);
+
+DallasTemperature sensors(&oneWire);
+
+const 
+uint8_t COLD_INDEX = 0;
+
+const 
+uint8_t HOT_INDEX  = 1;
+
+
+
+/* ===== PID PELTIER (AGORA REVERSE) ===== */
+
+double SetpointCold = 
+14.0, InputCold = 20.0, OutputPelt =
+0.0; // 0..255
+
+double Kp = 
+6.0, Ki = 0.03, Kd = 
+25.0;
+
+PID pid(&InputCold, &OutputPelt, &SetpointCold,
+ Kp, Ki, Kd, REVERSE);  // <-- REVERSE
+
+
+
+/* ===== Curva fans ===== */
+
+const 
+double HOT_ON=15.0, HOT_MAX=35.0, HOT_CRIT=45.0;
+
+inline 
+int invPWMfromHot(double
+t){
+
+  if 
+(t == DEVICE_DISCONNECTED_C) 
+return 0;
+
+  if 
+(t <= HOT_ON)  return
+255;
+
+  if 
+(t >= HOT_MAX) 
+return 0;
+
+  double f=(t-HOT_ON)/(HOT_MAX-HOT_ON);
+
+  return 
+255 - (int)(f*255.0);
+
+}
+
+
+
+void 
+setup() 
+{
+
+  Serial.begin(115200);
+
+  analogWriteRange(255);
+
+  analogWriteFreq(2000);
+
+
+
+  pinMode(IN1,OUTPUT);
+pinMode(IN2,OUTPUT);
+
+  pinMode(IN3,OUTPUT);
+pinMode(IN4,OUTPUT);
+
+  pinMode(PELTIER_PWM,OUTPUT);
+
+
+
+  digitalWrite(IN1,HIGH);
+
+  digitalWrite(IN3,HIGH);
+
+  analogWrite(IN2,255);   // fans mín (invertido)
+
+  analogWrite(IN4,255);
+
+  analogWrite(PELTIER_PWM,0);
+
+
+
+  sensors.begin();
+
+  sensors.setResolution(12);
+
+
+
+  // Limites e amostragem do PID
+
+  pid.SetOutputLimits(0,255);
+
+  pid.SetSampleTime(1000);
+
+
+
+  // *** Bumpless: inicia MANUAL com saída moderada, depois AUTO
+
+  OutputPelt = 180;                 // liga Peltier com ~70% inicialmente
+
+  analogWrite(PELTIER_PWM,(int)OutputPelt);
+
+  delay(1000);                      // um segundo de
+ “arranque”
+
+  pid.SetMode(AUTOMATIC);           // entra em AUTO
+ já estabilizado
+
+}
+
+
+
+void 
+loop() 
+{
+
+  sensors.requestTemperatures();
+
+  double tCold = 
+sensors.getTempCByIndex(COLD_INDEX);
+
+  double tHot  = 
+sensors.getTempCByIndex(HOT_INDEX);
+
+
+
+  // Atualiza entrada
+
+  if 
+(tCold != DEVICE_DISCONNECTED_C) InputCold = tCold;
+
+  else 
+{ OutputPelt = 0; 
+analogWrite(PELTIER_PWM,0);
+return; 
+}
+
+
+
+  // PID (REVERSE): se Tfrio > setpoint -> Output sobe (liga mais a Peltier)
+
+  pid.Compute();
+
+  int peltPWM = 
+(int)OutputPelt;
+
+
+
+  // Fans (invertido) + proteção
+
+  int fanPWM_inv = 
+invPWMfromHot(tHot);
+
+  if 
+(tHot != DEVICE_DISCONNECTED_C && tHot >= HOT_CRIT)
+{
+
+    fanPWM_inv = 0;   // fans máx
+
+    peltPWM    = 0;   // corta Peltier
+
+  }
+
+
+
+  // Aplica
+
+  analogWrite(PELTIER_PWM, peltPWM);
+
+  analogWrite(IN2, fanPWM_inv);
+
+  analogWrite(IN4, fanPWM_inv);
+
+
+
+  // Log útil
+
+  Serial.print("Tfrio=");
+Serial.print(tCold,2);
+
+  Serial.print("C  | Thot=");
+
+  if 
+(tHot==DEVICE_DISCONNECTED_C) 
+Serial.print("ERR");
+else 
+Serial.print(tHot,2);
+
+  Serial.print("C  | PeltPWM=");
+Serial.print(peltPWM);
+
+  Serial.print("/255  | FanInvPWM=");
+Serial.print(fanPWM_inv);
+
+  Serial.print("/255  | Set=");
+Serial.println(SetpointCold,1);
+
+
+
+  delay(1000);
+
+}
